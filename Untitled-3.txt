@@ -1,0 +1,308 @@
+  "190001":
+    dbProfile: saarthi_main
+    sql: |
+      SELECT
+        :pao_name AS pao_name,
+        task,
+        unit_name,
+        b.army_no,
+        a.opening_balance AS credit_open_balance,
+
+        CASE
+          WHEN a.cr_bal_record_status = 'V'
+           AND a.cr_bal_amount > 0
+           AND a.cr_bal_ao IS NOT NULL
+           AND a.cr_bal_batch IS NOT NULL
+          THEN a.cr_bal_amount
+          ELSE 0
+        END AS released_amount,
+
+        a.opening_balance -
+        COALESCE(
+          CASE
+            WHEN a.cr_bal_record_status = 'V'
+             AND a.cr_bal_amount > 0
+             AND a.cr_bal_ao IS NOT NULL
+             AND a.cr_bal_batch IS NOT NULL
+            THEN a.cr_bal_amount
+          END,
+        0) AS pending_amount
+
+      FROM employee_deduction a
+      JOIN employee b ON a.fk_employee = b.id
+      JOIN unit c ON b.fk_present_unit = c.id
+
+      WHERE b.current_record = TRUE
+        AND b.qe = TO_CHAR(CURRENT_DATE, 'MM/YYYY')
+        AND a.qe = TO_CHAR(CURRENT_DATE, 'MM/YYYY')
+        AND a.opening_balance > 0
+    params:
+      pao_name: string
+
+
+
+
+        "190002":
+    dbProfile: saarthi_main
+    sql: |
+      SELECT
+        :pao_name AS pao_name,
+        task,
+        army_no,
+        unit_name,
+        opening_balance
+      FROM employee_deduction
+      JOIN employee ON fk_employee = employee.id
+      JOIN unit ON employee.fk_present_unit = unit.id
+      WHERE employee_deduction.qe = TO_CHAR(CURRENT_DATE,'MM/YYYY')
+        AND opening_balance < 0
+        AND employee.current_record = TRUE
+        AND employee_type = 'R'
+    params:
+      pao_name: string
+
+
+        "190003":
+    dbProfile: saarthi_main
+    sql: |
+      SELECT
+        :pao_name AS pao_name,
+        b.army_no,
+        a.qe,
+        b.fs_due_date,
+
+        a.opening_balance AS tendermemo_generated,
+
+        CASE
+          WHEN f.fk_employee IS NOT NULL
+          THEN a.opening_balance
+          ELSE 0
+        END AS tendermemo_released,
+
+        CASE
+          WHEN f.fk_employee IS NULL
+          THEN a.opening_balance
+          ELSE 0
+        END AS tendermemo_pending
+
+      FROM employee_deduction a
+      JOIN employee b ON a.fk_employee = b.id
+
+      LEFT JOIN fsmo f
+        ON f.fk_employee = a.fk_employee
+       AND f.qe = TO_CHAR(CURRENT_DATE,'MM/YYYY')
+       AND f.fk_ao IS NOT NULL
+       AND f.approved = TRUE
+
+      WHERE a.qe = TO_CHAR(CURRENT_DATE,'MM/YYYY')
+        AND a.employee_type = 'P'
+        AND a.opening_balance > 0
+        AND b.current_record = TRUE
+    params:
+      pao_name: string
+
+
+
+
+        "190004":
+    dbProfile: saarthi_main
+    sql: |
+      SELECT
+        :pao_name AS pao_name,
+        a.army_no,
+        a.advance_type,
+        a.from_date,
+        a.bill_date,
+        a.claimed_amount,
+        a.paid_qe AS paid_in_month,
+        a.adjusted_amount,
+        a.ao_date AS action_date,
+        a.rejection_reason,
+
+        CASE
+          WHEN a.approved = TRUE
+           AND a.record_status = 'V'
+           AND a.fk_ao IS NOT NULL
+          THEN 'PROCESSED'
+
+          WHEN a.approved = TRUE
+           AND a.record_status = 'R'
+           AND a.fk_ao IS NOT NULL
+          THEN 'REJECTED'
+
+          WHEN a.approved = FALSE
+           AND a.fk_ao IS NULL
+          THEN 'PENDING'
+
+          ELSE 'RECEIVED'
+        END AS advance_status
+
+      FROM advances a
+      WHERE a.advance_type IN ('LUGGAG','TADA','LTC','VEHICLE')
+        AND a.qe = TO_CHAR(CURRENT_DATE,'MM/YYYY')
+        AND a.fk_unit IS NOT NULL
+    params:
+      pao_name: string
+
+
+
+        "190005":
+    dbProfile: saarthi_main
+    sql: |
+      SELECT
+        :pao_name AS pao_name,
+        b.army_no,
+        task,
+        unit_name,
+        acr_total_amount AS last_month_salary,
+        regular_ta_flag,
+        fs_due_date AS retirement_date,
+        rank_name
+
+      FROM employee_deduction a,
+           employee b,
+           unit c,
+           rank d
+
+      WHERE a.fk_employee = b.id
+        AND b.current_record
+        AND b.fk_status_code < 4
+        AND b.fk_substantive_rank = d.id
+        AND b.qe = TO_CHAR(CURRENT_DATE,'MM/YYYY')
+        AND b.fk_present_unit = c.id
+        AND a.qe = TO_CHAR(CURRENT_DATE - INTERVAL '1 month','MM/YYYY')
+    params:
+      pao_name: string
+
+
+
+        "190006":
+    dbProfile: saarthi_main
+    sql: |
+      SELECT
+        :pao_name AS pao_name,
+        army_no,
+        discharge_date,
+        rejection_reason AS fs_status_reason,
+        stop_pay_description AS discharge_type
+      FROM lpc_register
+      WHERE whether_misc_fs = FALSE
+        AND qe = TO_CHAR(CURRENT_DATE,'MM/YYYY')
+        AND entry_approved
+    params:
+      pao_name: string
+
+
+
+        "190007":
+    dbProfile: saarthi_main
+    sql: |
+      SELECT
+        :pao_name AS pao_name,
+        army_no,
+        discharge_date,
+        rejection_reason AS fs_status_reason,
+        stop_pay_description AS discharge_type
+      FROM lpc_register
+      WHERE whether_misc_fs = TRUE
+        AND qe = TO_CHAR(CURRENT_DATE,'MM/YYYY')
+        AND entry_approved
+    params:
+      pao_name: string
+
+        "190008":
+    dbProfile: saarthi_main
+    sql: |
+      SELECT
+        :pao_name AS pao_name,
+        army_no,
+        discharge_date,
+        rejection_reason AS fs_status_reason,
+        stop_pay_description AS discharge_type,
+        provisional_fs_approved
+      FROM lpc_register
+      WHERE stop_pay_description = 'FSPROV'
+        AND whether_provisional_fs
+        AND entry_approved
+    params:
+      pao_name: string
+
+
+
+
+        "190009":
+    dbProfile: saarthi_main
+    sql: |
+      SELECT
+        :pao_name AS pao_name,
+        army_no,
+        dak_type,
+        dakid_no,
+        task_no,
+        subject,
+        amount,
+        reference_no,
+        reference_date,
+        section_name
+      FROM dak, dak_type
+      WHERE name ILIKE '%rti%'
+        AND fk_dak_type = dak_type.id
+        AND status NOT IN ('D')
+        AND fk_unit IS NOT NULL
+    params:
+      pao_name: string
+
+
+
+
+        "190010":
+    dbProfile: saarthi_main
+    sql: |
+      SELECT
+        :pao_name AS pao_name,
+        army_no,
+        dak_type,
+        dakid_no,
+        task_no,
+        subject,
+        amount,
+        reference_no,
+        reference_date,
+        section_name
+      FROM dak, dak_type
+      WHERE name ILIKE '%cpgram%'
+        AND fk_dak_type = dak_type.id
+        AND status NOT IN ('D')
+        AND fk_unit IS NOT NULL
+    params:
+      pao_name: string
+
+
+
+
+
+        "190011":
+    dbProfile: saarthi_main
+    sql: |
+      SELECT
+        :pao_name AS pao_name,
+        army_no,
+        dak_type,
+        dakid_no,
+        task_no,
+        subject,
+        amount,
+        reference_no,
+        reference_date,
+        section_name
+      FROM dak, dak_type
+      WHERE name ILIKE '%AO 32/80%'
+        AND fk_dak_type = dak_type.id
+        AND status NOT IN ('D')
+        AND fk_unit IS NOT NULL
+    params:
+      pao_name: string
+
+
+
+      

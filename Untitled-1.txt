@@ -1,0 +1,1101 @@
+dbProfiles:
+  saarthi_main:
+    url: jdbc:postgresql://localhost:5432/dolphin
+    username: postgres
+    password: postgres
+    driverClassName: org.postgresql.Driver
+
+templates:
+  "1001":
+    dbProfile: saarthi_main
+    sql: |
+      WITH
+      above_2L_ob AS (
+          SELECT task, COUNT(*) AS no_of_cases_with_2L_above_credit
+          FROM employee_deduction
+          JOIN employee ON fk_employee = employee.id
+          JOIN unit ON employee.fk_present_unit = unit.id
+          WHERE employee_deduction.qe = :current_qe
+            AND opening_balance >= 200000
+            AND employee.current_record = TRUE
+            AND employee.fk_status_code < 4
+            AND employee_type = 'R'
+          GROUP BY task
+      ),
+      below_2L_ob AS (
+          SELECT task, COUNT(*) AS no_of_cases_with_below_2L_cb
+          FROM employee_deduction
+          JOIN employee ON fk_employee = employee.id
+          JOIN unit ON employee.fk_present_unit = unit.id
+          WHERE employee_deduction.qe = :current_qe
+            AND opening_balance > 0 AND opening_balance <= 200000
+            AND employee.current_record = TRUE
+            AND employee.fk_status_code < 4
+            AND employee_type = 'R'
+          GROUP BY task
+      ),
+      above_2L_cr AS (
+          SELECT task, COUNT(*) AS no_of_cases_released_gt_2L
+          FROM employee_deduction
+          JOIN employee ON fk_employee = employee.id
+          JOIN unit ON employee.fk_present_unit = unit.id
+          WHERE employee_deduction.qe = :current_qe
+            AND opening_balance > 0
+            AND cr_bal_amount >= 200000
+            AND cr_bal_record_status = 'V'
+            AND cr_bal_ao IS NOT NULL
+            AND cr_bal_batch IS NOT NULL
+            AND employee.current_record = TRUE
+            AND employee.fk_status_code < 4
+            AND employee_type = 'R'
+          GROUP BY task
+      ),
+      below_2L_cr AS (
+          SELECT task, COUNT(*) AS no_of_cases_released_lt_2L
+          FROM employee_deduction
+          JOIN employee ON fk_employee = employee.id
+          JOIN unit ON employee.fk_present_unit = unit.id
+          WHERE employee_deduction.qe = :current_qe
+            AND opening_balance > 0
+            AND cr_bal_amount <= 200000
+            AND cr_bal_record_status = 'V'
+            AND cr_bal_ao IS NOT NULL
+            AND cr_bal_batch IS NOT NULL
+            AND employee.current_record = TRUE
+            AND employee.fk_status_code < 4
+            AND employee_type = 'R'
+          GROUP BY task
+      ),
+      debit_ob AS (
+          SELECT task, COUNT(*) AS number_of_debit_balance_cases_pending
+          FROM employee_deduction
+          JOIN employee ON fk_employee = employee.id
+          JOIN unit ON employee.fk_present_unit = unit.id
+          WHERE employee_deduction.qe = :current_qe
+            AND opening_balance < 0
+            AND employee.current_record = TRUE
+            AND employee_type = 'R'
+          GROUP BY task
+      ),
+      non_financial AS (
+          SELECT task, COUNT(*) AS non_financial_rejections
+          FROM do2
+          JOIN employee ON do2.fk_employee = employee.id
+          JOIN unit ON employee.fk_present_unit = unit.id
+          WHERE employee.current_record = TRUE
+            AND do2_group IN ('IIA', 'IIB')
+            AND status NOT IN ('V', 'C', 'N')
+            AND input_qe = :current_qe
+          GROUP BY task
+      ),
+      other_rejections AS (
+          SELECT task,
+            SUM(CASE WHEN status = 'MR' THEN 1 ELSE 0 END) AS MR_rejections,
+            SUM(CASE WHEN status = 'MM' THEN 1 ELSE 0 END) AS Master_missing_rejections,
+            SUM(CASE WHEN status IN ('I', 'M')
+                      OR (status = 'P' AND reason NOT LIKE 'Batch%')
+                      OR status IN (SELECT rejection_code FROM rejection_detail WHERE module IS NULL OR module = 'DOII')
+                     THEN 1 ELSE 0 END) AS Total_financial_rej,
+            SUM(CASE WHEN (status IN ('I', 'M')
+                      OR (status = 'P' AND reason NOT LIKE 'Batch%')
+                      OR status IN (SELECT rejection_code FROM rejection_detail WHERE module IS NULL OR module = 'DOII'))
+                      AND reason LIKE 'AU%'
+                     THEN 1 ELSE 0 END) AS Audit_rejections
+          FROM do2
+          JOIN employee ON do2.fk_employee = employee.id
+          JOIN unit ON employee.fk_present_unit = unit.id
+          WHERE employee.current_record = TRUE
+            AND do2_group NOT IN ('IIA', 'IIB')
+            AND (
+              (do2.transcription_type = 'D' AND ((input_qe IS NULL AND MOD(batch_no, 1000000) = :current_qe_integer) OR input_qe = :current_qe))
+              OR (do2.transcription_type = 'T' AND do2.qe = :current_qe)
+            )
+          GROUP BY task
+      ),
+      letters_pending AS (
+          SELECT task, COUNT(*) AS letters_pending
+          FROM dak AS a, employee AS b, unit AS c, section AS d
+          WHERE a.status = 'P'
+            AND fk_dak_type IN (
+              SELECT id FROM dak_type
+              WHERE UPPER(name) LIKE '%LETTER%'
+                 OR UPPER(name) LIKE '%COMPLAINT%'
+                 OR UPPER(name) LIKE '%32/80%'
+                 OR UPPER(name) LIKE '%RTI%'
+                 OR UPPER(name) LIKE '%POST%'
+              ORDER BY name
+            )
+            AND a.fk_employee = b.id
+            AND a.fk_section = d.id
+            AND d.section_name LIKE 'LG%'
+            AND b.current_record
+            AND b.fk_present_unit = c.id
+          GROUP BY task
+      ),
+      ao_32_80_pending AS (
+          SELECT task, COUNT(*) AS AO_32_80_pending
+          FROM dak AS a, employee AS b, unit AS c, section AS d
+          WHERE a.status = 'P'
+            AND fk_dak_type IN (
+              SELECT id FROM dak_type
+              WHERE UPPER(name) LIKE '%32/80%'
+              ORDER BY name
+            )
+            AND a.fk_employee = b.id
+            AND a.fk_section = d.id
+            AND d.section_name LIKE 'LG%'
+            AND b.current_record
+            AND b.fk_present_unit = c.id
+          GROUP BY task
+      ),
+      rti_pending AS (
+          SELECT task, COUNT(*) AS RTI_pending
+          FROM dak AS a, employee AS b, unit AS c, section AS d
+          WHERE a.status = 'P'
+            AND fk_dak_type IN (
+              SELECT id FROM dak_type
+              WHERE UPPER(name) LIKE '%RTI%'
+              ORDER BY name
+            )
+            AND a.fk_employee = b.id
+            AND a.fk_section = d.id
+            AND d.section_name LIKE 'LG%'
+            AND b.current_record
+            AND b.fk_present_unit = c.id
+          GROUP BY task
+      ),
+      pirm_data AS (
+          SELECT
+            u.task,
+            COUNT(CASE WHEN d.description = 'AWL'    THEN 1 END) AS awl_count,
+            COUNT(CASE WHEN d.description = 'OSL'    THEN 1 END) AS osl_count,
+            COUNT(CASE WHEN d.description = 'DESN'   THEN 1 END) AS desn_count,
+            COUNT(CASE WHEN d.description = 'DEATH'  THEN 1 END) AS death_count,
+            COUNT(CASE WHEN d.description = 'TFROUT' THEN 1 END) AS tfrout_count,
+            COUNT(CASE WHEN d.description = 'INVALD' THEN 1 END) AS imb_count,
+            COUNT(CASE WHEN d.description = 'TFRDEP' THEN 1 END) AS tfrdep_count,
+            COUNT(CASE WHEN d.description = 'DISMIS' THEN 1 END) AS dismis_count
+          FROM do2 d
+          JOIN audit_cage ac ON ac.fk_do2 = d.id
+          JOIN employee e ON ac.fk_employee = e.id
+          JOIN unit u ON e.fk_present_unit = u.id
+          JOIN employee_deduction ed ON ed.fk_employee = e.id
+          WHERE ed.qe = :current_qe
+            AND ed.quarter_pay = 0
+            AND ed.employee_type = 'R'
+            AND d.description IN ('AWL','OSL','DESN','DEATH','TFROUT','TFRDEP','DISMIS','INVALD')
+            AND e.current_record = TRUE
+            AND ac.absent_flag = TRUE
+            AND ac.deputation_flag = FALSE
+            AND ac.from_date <= DATE '2025-06-30'
+            AND ac.to_date IS NULL
+            AND ac.record_status = 'V'
+            AND ac.cancelled = FALSE
+            AND ac.effective = TRUE
+          GROUP BY u.task
+      ),
+      spl_drive AS (
+          SELECT TASK, COUNT(*) AS SPL_DRIVE_FROM012024_052025
+          FROM do2
+          JOIN employee ON do2.fk_employee = employee.id
+          JOIN unit ON employee.fk_present_unit = unit.id
+          WHERE employee.current_record
+            AND do2.status IN ('I','P')
+            AND fk_unit IS NOT NULL
+            AND input_qe IN (
+              '01/2024','02/2024','03/2024','04/2024','05/2024','06/2024','07/2024','08/2024','09/2024','10/2024','11/2024','12/2024',
+              '01/2025','02/2025','03/2025','04/2025','05/2025'
+            )
+            AND do2.transcription_type = 'D'
+            AND reason NOT LIKE 'DU%'
+            AND reason NOT LIKE 'SY%DU%'
+            AND reason NOT LIKE 'OL%'
+            AND reason NOT LIKE '%DU%DupliCate Publication%'
+            AND reason NOT LIKE '%VL%Abolished%'
+            AND reason NOT LIKE '%AU%Not published%'
+            AND reason NOT LIKE '%From date is after fs due date%'
+            AND reason NOT LIKE '%VL%Status in Employee table is Not Effective%'
+            AND reason NOT LIKE '%VL%From Date is later than Do2 Publication Date.%'
+            AND reason NOT LIKE '%Future date - cancel and republish%'
+            AND NOT reviewed
+            AND NOT (description = 'CANCEL' AND reason LIKE 'VL%Reference Do2 Not Found.%')
+            AND do2_group IN ('IA','IB')
+          GROUP BY TASK
+      ),
+      task_list AS (
+          SELECT task_no AS task, usr.name
+          FROM task
+          JOIN usr ON task.fk_usr = usr.id
+          WHERE task.record_status = 'V'
+            AND task.enabled = TRUE
+      )
+      SELECT
+        :pao_name AS pao_name,
+        tl.task,
+        tl.name AS task_name,
+        COALESCE(sd.SPL_DRIVE_FROM012024_052025, 0)          AS spl_drive_pending_from_012024_to_052025,
+        COALESCE(orj.Total_financial_rej, 0)                 AS financial_rejections,
+        COALESCE(orj.MR_rejections, 0)                       AS mr_rejections,
+        COALESCE(orj.Master_missing_rejections, 0)           AS master_missing_rejections,
+        COALESCE(orj.Audit_rejections, 0)                    AS audit_rejections,
+        COALESCE(a.no_of_cases_with_2L_above_credit, 0)      AS two_lakh_above_credit_balance,
+        COALESCE(b.no_of_cases_with_below_2L_cb, 0)          AS two_lakh_below_credit_balance,
+        COALESCE(c.no_of_cases_released_gt_2L, 0)            AS two_lakh_above_released,
+        COALESCE(d.no_of_cases_released_lt_2L, 0)            AS two_lakh_below_released,
+        COALESCE(e.number_of_debit_balance_cases_pending, 0) AS debit_pending,
+        COALESCE(lp.letters_pending, 0)                      AS letters_pending,
+        COALESCE(ao.AO_32_80_pending, 0)                     AS ao_32_80_pending,
+        COALESCE(rti.RTI_pending, 0)                         AS rti_pending
+      FROM task_list tl
+      LEFT JOIN above_2L_ob a        ON tl.task = a.task
+      LEFT JOIN below_2L_ob b        ON tl.task = b.task
+      LEFT JOIN above_2L_cr c        ON tl.task = c.task
+      LEFT JOIN below_2L_cr d        ON tl.task = d.task
+      LEFT JOIN debit_ob e           ON tl.task = e.task
+      LEFT JOIN non_financial nf     ON tl.task = nf.task
+      LEFT JOIN other_rejections orj ON tl.task = orj.task
+      LEFT JOIN letters_pending lp   ON tl.task = lp.task
+      LEFT JOIN ao_32_80_pending ao  ON tl.task = ao.task
+      LEFT JOIN rti_pending rti      ON tl.task = rti.task
+      LEFT JOIN pirm_data pirm       ON tl.task = pirm.task
+      LEFT JOIN spl_drive sd         ON tl.task = sd.task
+      ORDER BY tl.task
+    params:
+      current_qe: string
+      current_qe_integer: int
+      pao_name: string
+
+  "1002":
+    dbProfile: saarthi_main
+    sql: |
+      SELECT
+        :pao_name AS pao_name,
+        c.task,
+        a.army_no,
+        a.do2_no,
+        c.unit_name,
+        a.do2_date,
+        a.description,
+        a.from_date,
+        a.remarks,
+        a.status,
+        a.reason,
+        a.input_qe
+      FROM do2 AS a, unit AS c, employee AS b
+      WHERE (
+          a.status IN ('I','M')
+          OR (a.status = 'P' AND a.reason NOT LIKE 'Batch%')
+          OR a.status IN ('WC','MR','HC','NC')
+        )
+        AND (
+          (a.transcription_type = 'D' AND ((a.input_qe IS NULL AND (a.batch_no % 1000000) = :current_qe_integer) OR a.input_qe = :current_qe))
+          OR (a.transcription_type = 'T' AND a.qe = :current_qe)
+        )
+        AND a.do2_group NOT IN ('IIA','IIB')
+        AND a.fk_employee = b.id
+        AND b.current_record
+        AND b.fk_present_unit = c.id
+      ORDER BY c.unit_name
+    params:
+      current_qe_integer: int
+      current_qe: string
+      pao_name: string
+
+  "1003":
+    dbProfile: saarthi_main
+    sql: |
+      SELECT
+        :pao_name AS pao_name,
+        c.task,
+        a.army_no,
+        a.do2_no,
+        c.unit_name,
+        a.do2_date,
+        a.description,
+        a.from_date,
+        a.remarks,
+        a.status,
+        a.reason,
+        a.input_qe
+      FROM do2 AS a, unit AS c, employee AS b
+      WHERE a.status = 'MR'
+        AND (
+          (a.transcription_type = 'D' AND ((a.input_qe IS NULL AND (a.batch_no % 1000000) = :current_qe_integer) OR a.input_qe = :current_qe))
+          OR (a.transcription_type = 'T' AND a.qe = :current_qe)
+        )
+        AND a.do2_group NOT IN ('IIA','IIB')
+        AND a.fk_employee = b.id
+        AND b.current_record
+        AND b.fk_present_unit = c.id
+      ORDER BY c.unit_name
+    params:
+      current_qe_integer: int
+      current_qe: string
+      pao_name: string
+
+  "1004":
+    dbProfile: saarthi_main
+    sql: |
+      SELECT
+        :pao_name AS pao_name,
+        c.task,
+        b.army_no,
+        c.unit_name,
+        a.opening_balance,
+        a.remarks,
+        a.qe
+      FROM employee_deduction AS a
+      JOIN employee AS b ON a.fk_employee = b.id
+      JOIN unit AS c ON b.fk_present_unit = c.id
+      WHERE a.qe = :current_qe
+        AND a.opening_balance > 0 AND a.opening_balance <= 200000
+        AND b.current_record = TRUE
+        AND b.fk_status_code < 4
+        AND a.employee_type = 'R'
+      ORDER BY a.opening_balance DESC
+    params:
+      current_qe: string
+      pao_name: string
+
+  "1005":
+    dbProfile: saarthi_main
+    sql: |
+      SELECT
+        :pao_name AS pao_name,
+        c.task,
+        b.army_no,
+        c.unit_name,
+        a.opening_balance,
+        a.remarks,
+        a.qe
+      FROM employee_deduction AS a
+      JOIN employee AS b ON a.fk_employee = b.id
+      JOIN unit AS c ON b.fk_present_unit = c.id
+      WHERE a.qe = :current_qe
+        AND a.opening_balance > 200000
+        AND b.current_record = TRUE
+        AND b.fk_status_code < 4
+        AND a.employee_type = 'R'
+      ORDER BY a.opening_balance DESC
+    params:
+      current_qe: string
+      pao_name: string
+
+  "1006":
+    dbProfile: saarthi_main
+    sql: |
+      SELECT
+        :pao_name AS pao_name,
+        c.task,
+        b.army_no,
+        c.unit_name,
+        a.opening_balance,
+        a.remarks,
+        a.qe
+      FROM employee_deduction AS a
+      JOIN employee AS b ON a.fk_employee = b.id
+      JOIN unit AS c ON b.fk_present_unit = c.id
+      WHERE a.qe = :current_qe
+        AND a.opening_balance < 0
+        AND b.current_record = TRUE
+        AND a.employee_type = 'R'
+      ORDER BY a.opening_balance ASC
+    params:
+      current_qe: string
+      pao_name: string
+
+  "1007":
+    dbProfile: saarthi_main
+    sql: |
+      SELECT
+        :pao_name AS pao_name,
+        c.task,
+        a.dakid_no,
+        a.army_no,
+        c.unit_name,
+        a.reference_no,
+        e.name AS dak_type,
+        a.subject,
+        a.reference_date,
+        a.created_at
+      FROM dak AS a, employee AS b, unit AS c, section AS d, dak_type AS e
+      WHERE a.status = 'P'
+        AND (
+          UPPER(e.name) LIKE '%LETTER%'
+          OR UPPER(e.name) LIKE '%COMPLAINT%'
+          OR UPPER(e.name) LIKE '%32/80%'
+          OR UPPER(e.name) LIKE '%RTI%'
+          OR UPPER(e.name) LIKE '%POST%'
+          OR UPPER(e.name) LIKE '%GRAMS%'
+        )
+        AND a.fk_dak_type = e.id
+        AND a.fk_employee = b.id
+        AND a.fk_section = d.id
+        AND d.section_name LIKE 'LG%'
+        AND b.current_record
+        AND b.fk_present_unit = c.id
+      ORDER BY a.created_at ASC
+    params:
+      pao_name: string
+
+  "1008":
+    dbProfile: saarthi_main
+    sql: |
+      SELECT
+        :pao_name AS pao_name,
+        c.task,
+        a.army_no,
+        a.do2_no,
+        a.do2_item_no,
+        a.description,
+        a.column_a,
+        a.from_date,
+        a.status,
+        a.input_qe,
+        DATE(a.created_at) AS oldest_date
+      FROM do2 AS a, employee AS b, unit AS c
+      WHERE a.fk_employee = b.id
+        AND b.current_record = TRUE
+        AND b.fk_status_code < 5
+        AND a.status IN ('I','M','P')
+        AND b.fk_present_unit = c.id
+        AND a.reason NOT LIKE 'Batch%'
+        AND a.reason NOT LIKE 'DU%'
+        AND a.reason NOT LIKE 'SY%DU%'
+        AND a.reason NOT LIKE 'OL%'
+        AND (
+          (a.transcription_type = 'D' AND (
+              (a.input_qe IS NULL AND (a.batch_no % 1000000) != :current_qe_integer)
+              OR (a.input_qe IS NOT NULL AND (CAST((SUBSTRING(a.input_qe,0,3) || SUBSTRING(a.input_qe,4,7)) AS INT)) != :current_qe_integer)
+          ))
+          OR (a.transcription_type = 'T' AND a.qe = :current_qe)
+        )
+        AND (a.review_qe IS NULL OR LENGTH(TRIM(a.review_qe)) <= 0)
+        AND a.reviewed = FALSE
+      ORDER BY a.created_at
+    params:
+      current_qe: string
+      current_qe_integer: int
+      pao_name: string
+
+  # ------------------------------------------------------------
+  # 6001: Oldest pending DO2 (Unreviewed) — raw drilldown
+  # Similar to 1008 but using your exact predicate set as provided
+  # Includes column_a + oldest_date (DATE(created_at)) for aging
+  # ------------------------------------------------------------
+  "6001":
+    dbProfile: saarthi_main
+    sql: |
+      SELECT :pao_name AS pao_name, task, a.army_no, a.do2_no, a.do2_item_no, a.description, a.column_a, a.from_date, a.status,
+
+      a.input_qe, DATE(a.created_at) AS oldest_date
+
+      FROM do2 AS a, employee AS b, unit AS c
+
+      WHERE a.fk_employee = b.id
+
+      AND b.current_record = TRUE
+
+      AND fk_status_code < 5
+
+      AND status IN ('I','M','P')
+
+      AND b.fk_present_unit = c.id
+
+      AND reason NOT LIKE 'Batch%'
+
+      AND reason NOT LIKE 'DU%'
+
+      AND (reason NOT LIKE 'SY%DU%' OR reason NOT LIKE 'SY%DU%')
+
+      AND reason NOT LIKE 'OL%'
+
+      AND (
+
+      (a.transcription_type = 'D' AND ((a.input_qe IS NULL AND (a.batch_no % 1000000) != :current_qe_integer)
+
+      OR (CAST((SUBSTRING(a.input_qe,0,3) || SUBSTRING(a.input_qe,4,7)) AS INT)) != :current_qe_integer))
+
+      OR (a.transcription_type = 'T' AND a.qe = :current_qe)
+
+      )
+
+      AND ((a.review_qe IS NULL) OR (a.review_qe IS NOT NULL AND LENGTH(TRIM(a.review_qe)) <= 0))
+
+      AND reviewed = FALSE
+
+      ORDER BY a.created_at
+    params:
+
+      current_qe: string
+
+      current_qe_integer: int
+
+      pao_name: string
+
+  # ------------------------------------------------------------
+  # 2001: Medical Bills Pending (OP) — Auditor/AAO pending
+  # Raw drilldown rows (NOT aggregated)
+  # QE window: last 12 months + current (MM/YYYY in medical_claim.qe)
+  # Null-safe aging: COALESCE(ao_date, CURRENT_DATE) - received_date
+  # ------------------------------------------------------------
+  "2001":
+    dbProfile: saarthi_main
+    sql: |
+      SELECT
+        :pao_name AS pao_name,
+        d.name AS task_holder,
+        dakid_no,
+        c.army_no,
+        amount_claimed,
+        approval_amount,
+        qe,
+        DATE(a.created_at) AS received_date,
+        ao_date AS processed_date,
+        a.disposal_date AS dak_disposed_on,
+        c.record_status,
+        approved,
+        c.remarks,
+        rejection_reason
+      FROM dak AS a, dak_type AS b, medical_claim AS c, usr AS d, task AS e
+      WHERE c.qe IN (
+        TO_CHAR(CURRENT_DATE - INTERVAL '12 months','MM/YYYY'),
+        TO_CHAR(CURRENT_DATE - INTERVAL '11 months','MM/YYYY'),
+        TO_CHAR(CURRENT_DATE - INTERVAL '10 months','MM/YYYY'),
+        TO_CHAR(CURRENT_DATE - INTERVAL '9 months','MM/YYYY'),
+        TO_CHAR(CURRENT_DATE - INTERVAL '8 months','MM/YYYY'),
+        TO_CHAR(CURRENT_DATE - INTERVAL '7 months','MM/YYYY'),
+        TO_CHAR(CURRENT_DATE - INTERVAL '6 months','MM/YYYY'),
+        TO_CHAR(CURRENT_DATE - INTERVAL '5 months','MM/YYYY'),
+        TO_CHAR(CURRENT_DATE - INTERVAL '4 months','MM/YYYY'),
+        TO_CHAR(CURRENT_DATE - INTERVAL '3 months','MM/YYYY'),
+        TO_CHAR(CURRENT_DATE - INTERVAL '2 months','MM/YYYY'),
+        TO_CHAR(CURRENT_DATE - INTERVAL '1 month','MM/YYYY'),
+        TO_CHAR(CURRENT_DATE,'MM/YYYY')
+      )
+        AND a.task_no = e.task_no
+        AND e.enabled
+        AND c.approved = FALSE
+        AND inpatient_outpatient = 'O'
+        AND e.fk_usr = d.id
+        AND c.record_status NOT IN ('I')
+        AND (fk_auditor IS NULL OR ao_date IS NULL)
+        AND a.fk_dak_type = b.id
+        AND b.name LIKE 'Medical Claim'
+        AND c.fk_dak = a.id
+      ORDER BY
+        record_status DESC,
+        qe,
+        (COALESCE(ao_date, CURRENT_DATE) - DATE(a.created_at)) DESC,
+        approval_amount DESC
+    params:
+      pao_name: string
+
+  # ------------------------------------------------------------
+  # 2002: Master Missing DO2s (Fund Pending) - raw drilldown
+  # Cutoff: created_at::date > :fund_pending_cutoff_date (YYYY-MM-DD)
+  # ------------------------------------------------------------
+  "3001":
+    dbProfile: saarthi_main
+    sql: |
+      SELECT
+        :pao_name AS pao_name,
+        a.army_no,
+        a.description,
+        a.do2_no,
+        a.do2_item_no,
+        b.unit_name AS published_unit,
+        a.do2_date,
+        a.from_date,
+        a.to_date,
+        a.column_a,
+        a.column_b,
+        a.column_c,
+        a.ref_do2_no,
+        a.remarks,
+        a.status,
+        a.reason
+      FROM do2 AS a
+      JOIN unit AS b ON a.fk_unit = b.id
+      WHERE a.status = 'M'
+        AND a.created_at::date > DATE(:fund_pending_cutoff_date)
+      ORDER BY b.unit_name, a.from_date
+    params:
+      fund_pending_cutoff_date: string
+      pao_name: string
+
+  "1058":
+    dbProfile: saarthi_main
+    sql: |
+      Select * from do2 order by id limit 100000
+    params:
+      pao_name: string
+
+  # ------------------------------------------------------------
+  # 4001: Manual Rejections (last 2 years / multi-month window)
+  # Uses generate_series(start_date, end_date, '1 month') to build month list
+  # Then matches input_qe formatted as MM/YYYY
+  # ------------------------------------------------------------
+  "4001":
+    dbProfile: saarthi_main
+    sql: |
+      SELECT DISTINCT
+        :pao_name AS pao_name, task, unit_name, do2.unit_code, army_no,check_digit, do2_no, do2_item_no, description,do2_date,
+        from_date, input_qe, column_a, column_b, column_c, remarks, status
+      FROM do2, unit
+      WHERE input_qe IN (
+        SELECT TO_CHAR(d,'MM/YYYY')
+        FROM GENERATE_SERIES(CAST(:MR_report_input_cutoff_date AS date), CAST(:MR_report_end_cutoff_date AS date), INTERVAL '1 month') AS d
+      )
+      AND transcription_type IN ('D','T')
+      AND status IN (SELECT rejection_code FROM rejection_detail ORDER BY id)
+      AND do2_group IN ('IA','IB')
+      AND fk_unit = unit.id
+      AND remarks IS NOT NULL
+      AND do2.fk_auditor IS NOT NULL
+      AND fk_unit IS NOT NULL
+      ORDER BY unit_name
+    params:
+      pao_name: string
+      MR_report_input_cutoff_date: string
+      MR_report_end_cutoff_date: string
+
+  # ------------------------------------------------------------
+  # 5001: OPTFIX (Current Financial Year window via input_qe)
+  # - Filters only description='OPTFIX'
+  # - Excludes status in ('V','C','MR','N')
+  # - Builds FY month list using generate_series(FY_start, FY_end, '1 month')
+  # - Matches input_qe formatted as MM/YYYY
+  # - Excludes reasons starting with 'DU%'
+  # - Only unreviewed records (reviewed = FALSE)
+  # ------------------------------------------------------------
+  "5001":
+    dbProfile: saarthi_main
+    sql: |
+      SELECT
+        :pao_name AS pao_name, task, a.army_no, a.do2_no, a.do2_item_no, a.description, a.from_date, a.status,
+        a.remarks, a.reason, a.ref_do2_no, a.input_qe, DATE(a.created_at) AS Received_on
+      FROM do2 AS a, employee AS b, unit AS c
+      WHERE description = 'OPTFIX'
+      AND status NOT IN ('V','C','MR','N')
+      AND   input_qe IN (
+        SELECT TO_CHAR(d, 'MM/YYYY')
+        FROM GENERATE_SERIES(
+          MAKE_DATE(
+            CASE WHEN EXTRACT(MONTH FROM CURRENT_DATE) >= 4
+                 THEN EXTRACT(YEAR FROM CURRENT_DATE)::int
+                 ELSE (EXTRACT(YEAR FROM CURRENT_DATE)::int - 1)
+            END,
+            4, 1
+          ),
+          MAKE_DATE(
+            CASE WHEN EXTRACT(MONTH FROM CURRENT_DATE) >= 4
+                 THEN (EXTRACT(YEAR FROM CURRENT_DATE)::int + 1)
+                 ELSE EXTRACT(YEAR FROM CURRENT_DATE)::int
+            END,
+            3, 31
+          ),
+          INTERVAL '1 month'
+        ) AS d
+      )
+      AND reason NOT LIKE 'DU%'
+      AND reviewed = FALSE
+      AND a.fk_employee = b.id
+      AND b.fk_present_unit = c.id
+      AND b.current_record
+    params:
+      pao_name: string
+ # ------------------------------------------------------------
+ # 7001: Time Bar DO2s (Pending / Not Cleared)
+ # ------------------------------------------------------------
+  "7001":
+    dbProfile: saarthi_main
+    sql: |
+     SELECT
+      :pao_name AS pao_name,
+      a.army_no,
+      a.description,
+      a.do2_no,
+      a.do2_item_no,
+      b.unit_name AS published_unit,
+      a.do2_date,
+      a.from_date,
+      a.to_date,
+      a.column_a,
+      a.column_b,
+      a.column_c,
+      a.ref_do2_no,
+      a.remarks,
+      a.status,
+      a.reason
+      FROM do2 AS a
+      JOIN unit AS b ON a.fk_unit = b.id
+      WHERE a.reason ILIKE '%Time Bar%'
+      AND a.status NOT IN ('V','C')
+      AND a.created_at::date > DATE(:time_bar_pending_cutoff_date)
+      ORDER BY b.unit_name, a.from_date
+    params:
+     time_bar_pending_cutoff_date: string
+     pao_name: string
+#------------------------------------NE Debit Balance Cases checking Last month only--------------------------------------------
+  "8001":
+    dbProfile: saarthi_main
+    sql: |
+      SELECT
+        :pao_name AS pao_name,        -- PAO injected by runner
+        b.army_no,                    -- Army number
+        c.unit_name,                 -- Present unit
+        a.ne_paid_amount AS ne_debit_balance,  -- Negative NE amount
+        a.remarks                    -- Remarks
+        FROM employee_deduction AS a,
+        employee AS b,
+        unit AS c
+        WHERE a.qe = TO_CHAR(CURRENT_DATE - INTERVAL '1 month','MM/YYYY')
+       AND a.ne_paid_amount < 0
+       AND a.fk_employee = b.id
+       AND b.current_record = TRUE
+       AND b.fk_present_unit = c.id
+    params:
+     pao_name: string
+
+#----------------------------------------FSMO cases--------------------------------------------------------------------------
+
+  "9001":
+    dbProfile: saarthi_main
+    sql: |
+      SELECT
+        :pao_name AS pao_name,
+         b.army_no,
+         a.opening_balance,
+         a.qe,
+         b.fs_due_date
+         FROM employee_deduction AS a,
+         employee AS b
+         WHERE a.qe = TO_CHAR(CURRENT_DATE,'MM/YYYY')
+         AND a.employee_type = 'P'
+         AND a.opening_balance > 0
+         AND a.fk_employee NOT IN (
+         SELECT fk_employee
+         FROM fsmo
+         WHERE qe = TO_CHAR(CURRENT_DATE,'MM/YYYY')
+         AND fk_ao IS NOT NULL
+         AND approved
+         )
+         AND a.fk_employee = b.id
+         AND b.current_record
+    params:
+      pao_name: string
+
+  # ------------------------------------------------------------
+  # 10001: Bhutan Claims — pending approval (raw drilldown)
+  # - Only unapproved claims
+  # - Excludes invalid / inactive records
+  # - Linked with DAK (dakid_no mandatory)
+  # - Used for CMIS / Command-level monitoring
+  # ------------------------------------------------------------
+  "10001":
+    dbProfile: saarthi_main
+    sql: |
+      SELECT
+        :pao_name AS pao_name,
+        a.army_no,
+        b.dakid_no,
+        b.reference_no,
+        a.from_date,
+        a.claimed_amount,
+        a.approved,
+        a.record_status,
+        a.qe,
+        a.fk_auditor,
+        a.fk_aao,
+        a.fk_ao,
+        a.rejection_reason
+        FROM bhutan_claim AS a,
+        dak AS b
+        WHERE a.approved = FALSE
+        AND a.record_status NOT IN ('I')
+        AND a.fk_dak IS NOT NULL
+        AND b.dakid_no IS NOT NULL
+        AND a.fk_dak = b.id
+    params:
+      pao_name: string
+
+
+  # ------------------------------------------------------------
+  # 110001: Death Cases — published DO2s (raw drilldown)
+  # - Description = 'DEATH'
+  # - Status = 'V' (published)
+  # - Only current employees
+  # - Used for monitoring death-related settlements
+  # ------------------------------------------------------------
+  "110001":
+    dbProfile: saarthi_main
+    sql: |
+      SELECT
+        :pao_name AS pao_name,
+        c.task,
+        b.army_no,
+        c.unit_name,
+        b.description,
+        b.from_date,
+        b.do2_date AS published_date,
+        DATE(b.created_at) AS Received_in_pao,
+        b.status,
+        pto_remarks AS Death_remarks
+        FROM employee AS a,
+        do2 AS b,
+        unit AS c
+        WHERE a.fk_status_code <= 3
+        AND a.current_record
+        AND a.id = b.fk_employee
+        AND b.description = 'DEATH'
+        AND b.status = 'V'
+        AND b.fk_unit IS NOT NULL
+        AND a.fk_present_unit = c.id
+    params:
+      pao_name: string
+
+  # ------------------------------------------------------------
+  # 120001: Desertion (DESN) Cases — published DO2s
+  # - Description = 'DESN'
+  # - Status = 'V' (published)
+  # - Linked with employee_deduction of last month
+  # - Only deserter cases with zero ACR amount
+  # - Used for CMIS / Command-level monitoring
+  # ------------------------------------------------------------
+  "120001":
+    dbProfile: saarthi_main
+    sql: |
+      SELECT
+        :pao_name AS pao_name,
+        b.input_qe,
+        b.army_no,
+        b.description,
+        b.status,
+        b.from_date,
+        DATE(b.created_at) AS Received_on,
+        (DATE(b.created_at) - DATE(from_date)) AS Delay_in_publication_days,
+        column9_remarks AS DESN_Remarks
+        FROM do2 AS b
+        WHERE b.description = 'DESN'
+        AND b.status = 'V'
+        AND b.fk_employee IN (
+        SELECT fk_employee
+        FROM employee_deduction AS a
+        WHERE a.qe = TO_CHAR(CURRENT_DATE - INTERVAL '1 month','MM/YYYY')
+        AND a.remarks LIKE 'Deserter Case'
+        AND a.acr_total_amount = 0
+        AND a.employee_type IN ('R','E')
+        )
+    params:
+      pao_name: string
+
+  # ------------------------------------------------------------
+  # 130001: Invalid Medical Board (IMB) Cases
+  # - Description = 'INVALD'
+  # - Status = 'V' (published DO2)
+  # - Only current employees
+  # - Used for monitoring IMB / invalidation cases
+  # ------------------------------------------------------------
+  "130001":
+    dbProfile: saarthi_main
+    sql: |
+      SELECT
+        :pao_name AS pao_name,
+         c.task,
+         b.army_no,
+         c.unit_name,
+         b.description,
+         b.from_date,
+         b.do2_date AS published_date,
+         DATE(b.created_at) AS Received_in_pao,
+         b.status,
+         pto_remarks AS Invalid_remarks
+         FROM employee AS a,
+         do2 AS b,
+         unit AS c
+         WHERE a.fk_status_code <= 3
+         AND a.current_record
+         AND a.id = b.fk_employee
+         AND b.description = 'INVALD'
+         AND b.status = 'V'
+         AND b.fk_unit IS NOT NULL
+         AND a.fk_present_unit = c.id
+    params:
+      pao_name: string
+
+  # ------------------------------------------------------------
+  # 140001: Pairing of Nominal Roll — last available month
+  # - Fetches latest QE from soldier table
+  # - Used as reference / readiness indicator
+  # - Single-row result (ORDER BY id DESC LIMIT 1)
+  # ------------------------------------------------------------
+  "140001":
+    dbProfile: saarthi_main
+    sql: |
+       SELECT
+        :pao_name AS pao_name,
+        qe AS pairing_of_nominal_roll_last_month
+        FROM soldier
+        ORDER BY id DESC
+        LIMIT 1
+    params:
+      pao_name: string
+
+
+  # ------------------------------------------------------------
+  # 150001: TFRIN Cases — last 3 months (raw drilldown)
+  # - Description = 'TFRIN'
+  # - QE window: current month + previous 2 months
+  # - Status in ('V','P')
+  # - Used for monitoring transfer-in publications
+  # ------------------------------------------------------------
+  "150001":
+    dbProfile: saarthi_main
+    sql: |
+      SELECT
+        :pao_name AS pao_name,
+        a.input_qe,
+        a.army_no,
+        c.unit_name,
+        a.description,
+        a.status,
+        a.from_date,
+        DATE(a.created_at) AS Received_on,
+        (DATE(a.created_at) - DATE(from_date)) AS Delay_in_publication_days,
+        column9_remarks AS TFRIN_Remarks
+        FROM do2 AS a,
+        unit AS c
+        WHERE a.fk_unit = c.id
+        AND a.input_qe IN (
+        TO_CHAR(CURRENT_DATE - INTERVAL '2 months','MM/YYYY'),
+        TO_CHAR(CURRENT_DATE - INTERVAL '1 months','MM/YYYY'),
+        TO_CHAR(CURRENT_DATE,'MM/YYYY')
+        )
+        AND a.description = 'TFRIN'
+        AND a.fk_unit IS NOT NULL
+        AND a.status IN ('V','P')
+        ORDER BY SUBSTR(input_qe,4,7), SUBSTR(input_qe,1,2)
+    params:
+      pao_name: string
+
+
+
+
+  # ------------------------------------------------------------
+  # 160001: TFROUT Cases — last 3 months (raw drilldown)
+  # - Description = 'TFROUT'
+  # - QE window: current month + previous 2 months
+  # - Status in ('V','P')
+  # - Only current employees (status_code <= 3)
+  # - Used for monitoring transfer-out publications
+  # ------------------------------------------------------------
+  "160001":
+    dbProfile: saarthi_main
+    sql: |
+      SELECT
+        :pao_name AS pao_name,
+         a.input_qe,
+         task,
+         a.army_no,
+         c.unit_name,
+         a.description,
+         a.status,
+         a.from_date,
+         DATE(a.created_at) AS Received_on,
+         (DATE(a.created_at) - DATE(from_date)) AS Delay_in_publication_days,
+         column9_remarks AS TFROUT_Remarks
+         FROM do2 AS a,
+         employee AS b,
+         unit AS c
+         WHERE a.fk_employee = b.id
+         AND b.current_record
+         AND b.fk_present_unit = c.id
+         AND a.input_qe IN (
+         TO_CHAR(CURRENT_DATE - INTERVAL '2 months','MM/YYYY'),
+         TO_CHAR(CURRENT_DATE - INTERVAL '1 months','MM/YYYY'),
+         TO_CHAR(CURRENT_DATE,'MM/YYYY')
+         )
+        AND a.description = 'TFROUT'
+        AND b.fk_status_code <= 3
+        AND a.fk_unit IS NOT NULL
+        AND a.status IN ('V','P')
+        ORDER BY SUBSTR(input_qe,4,7), SUBSTR(input_qe,1,2)
+    params:
+      pao_name: string
+
+  # ------------------------------------------------------------
+  # 170001: DTS Unlinked Bills — pending settlement
+  # - Only validated demands (status = 'V')
+  # - Not linked to settlement register
+  # - settlement_qe is NULL
+  # - Used for monitoring DTS bills pending settlement
+  # ------------------------------------------------------------
+  "170001":
+    dbProfile: saarthi_main
+    sql: |
+      SELECT
+        :pao_name AS pao_name,
+         army_no,
+         name,
+         unit_code,
+         due_amount,
+         imported_qe,
+         DATE(created_at) AS imported_on,
+         travel_date,
+         travel_from_date,
+         travel_to_date,
+         travel_type,
+         journey_type,
+         authority_no,
+         authority_date,
+         due_amount_nature,
+         ticket_no,
+         airline_pnr_no,
+         sector_detail,
+         status,
+         advance_claimed,
+         total_advance_paid
+         FROM dts_demands_register
+         WHERE status = 'V'
+         AND fk_dts_settlement_register IS NULL
+         AND settlement_qe IS NULL
+         ORDER BY travel_date,
+         SUBSTR(imported_qe,4,7),
+         SUBSTR(imported_qe,1,2)
+    params:
+      pao_name: string
+
+  # ------------------------------------------------------------
+  # 180001: Fund Bill Pending  Cases — pending AO approval (current month)
+  # - Employee type = 'P'
+  # - Positive opening balance
+  # - FS not approved by AO in current QE
+  # - Excludes employees already cleared in FSMO
+  # - Used for monitoring FS due / settlement pending cases
+  # ------------------------------------------------------------
+  "180001":
+    dbProfile: saarthi_main
+    sql: |
+      SELECT
+        :pao_name AS pao_name,
+         b.army_no,
+         a.opening_balance,
+         a.qe,
+         b.fs_due_date
+         FROM employee_deduction AS a,
+         employee AS b
+         WHERE a.qe = TO_CHAR(CURRENT_DATE,'MM/YYYY')
+         AND a.employee_type = 'P'
+         AND a.opening_balance > 0
+         AND a.fk_employee NOT IN (
+         SELECT fk_employee
+         FROM fsmo
+         WHERE qe = TO_CHAR(CURRENT_DATE,'MM/YYYY')
+         AND fk_ao IS NOT NULL
+         AND approved
+         )
+         AND a.fk_employee = b.id
+         AND b.current_record
+    params:
+      pao_name: string

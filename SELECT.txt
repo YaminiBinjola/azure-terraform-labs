@@ -1,0 +1,85 @@
+ SELECT
+        :pao_name AS pao_name,
+        c.task,
+        a.army_no,
+        a.do2_no,
+        a.do2_item_no,
+        a.description,
+        a.column_a,
+        a.from_date,
+        a.status,
+        a.input_qe,
+        DATE(a.created_at) AS oldest_date
+      FROM do2 AS a, employee AS b, unit AS c
+      WHERE a.fk_employee = b.id
+        AND b.current_record = TRUE
+        AND b.fk_status_code < 5
+        AND a.status IN ('I','M','P')
+        AND b.fk_present_unit = c.id
+        AND a.reason NOT LIKE 'Batch%'
+        AND a.reason NOT LIKE 'DU%'
+        AND a.reason NOT LIKE 'SY%DU%'
+        AND a.reason NOT LIKE 'OL%'
+        AND (
+          (a.transcription_type = 'D' AND (
+              (a.input_qe IS NULL AND (a.batch_no % 1000000) != :current_qe_integer)
+              OR (a.input_qe IS NOT NULL AND (CAST((SUBSTRING(a.input_qe,0,3) || SUBSTRING(a.input_qe,4,7)) AS INT)) != :current_qe_integer)
+          ))
+          OR (a.transcription_type = 'T' AND a.qe = :current_qe)
+        )
+        AND (a.review_qe IS NULL OR LENGTH(TRIM(a.review_qe)) <= 0)
+        AND a.reviewed = FALSE
+      ORDER BY a.created_at
+    params:
+      current_qe: string
+      current_qe_integer: int
+      pao_name: string
+
+
+
+       SELECT :pao_name AS pao_name, task, a.army_no, a.do2_no, a.do2_item_no, a.description, a.column_a, a.from_date, a.status,
+
+      a.input_qe, DATE(a.created_at) AS oldest_date
+
+      FROM do2 AS a, employee AS b, unit AS c
+
+      WHERE a.fk_employee = b.id
+
+      AND b.current_record = TRUE
+
+      AND fk_status_code < 5
+
+      AND status IN ('I','M','P')
+
+      AND b.fk_present_unit = c.id
+
+      AND reason NOT LIKE 'Batch%'
+
+      AND reason NOT LIKE 'DU%'
+
+      AND (reason NOT LIKE 'SY%DU%' OR reason NOT LIKE 'SY%DU%')
+
+      AND reason NOT LIKE 'OL%'
+
+      AND (
+
+      (a.transcription_type = 'D' AND ((a.input_qe IS NULL AND (a.batch_no % 1000000) != :current_qe_integer)
+
+      OR (CAST((SUBSTRING(a.input_qe,0,3) || SUBSTRING(a.input_qe,4,7)) AS INT)) != :current_qe_integer))
+
+      OR (a.transcription_type = 'T' AND a.qe = :current_qe)
+
+      )
+
+      AND ((a.review_qe IS NULL) OR (a.review_qe IS NOT NULL AND LENGTH(TRIM(a.review_qe)) <= 0))
+
+      AND reviewed = FALSE
+
+      ORDER BY a.created_at
+    params:
+
+      current_qe: string
+
+      current_qe_integer: int
+
+      pao_name: string
