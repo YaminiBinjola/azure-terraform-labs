@@ -17,3 +17,13 @@
 - Metrics: used to monitor CPU, memory, disk in real time
 - Always stop as Deallocated not just Stopped — deallocated = no charges
 - Delete via Resource Group — removes all associated resources in one shot
+
+## Session 3 - Azure Networking
+
+- VNet: 10.0.0.0/16 — address space for the whole network
+- snet-web: 10.0.1.0/24 — frontend, allows port 80 from internet
+- snet-db: 10.0.2.0/24 — backend, allows port 1433 from web subnet only
+- NSGs = Azure firewall for subnets — inbound/outbound rules
+- Tiered architecture: web tier public, db tier private — core security pattern
+- CLI more reliable than portal for NSG associations
+- Lead answer: network segmentation + no public IPs + Bastion + App Gateway/WAF + Conditional Access + Key Vault + Monitoring + Terraform
